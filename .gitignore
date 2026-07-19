@@ -33,25 +33,39 @@ ENV/
 *.onnx
 *.engine
 *.trt
-models/*.pt
-models/*.pth
+models/
 yolo26n.pt
 yolov8m.pt
 yolov8n.pt
+yolov8m-worldv2.pt
 
-# FAISS Index & Data
-data/
+# Unknown part review queue (feedback loop data — tracked via DVC, not git)
+data/unknown_parts/
+
+# FAISS Index & Data (raw artifacts are tracked via DVC, see DVC.md;
+# this blanket data/ ignore was removed so DVC's .dvc pointer files
+# under data/ can still be committed to git)
 *.faiss
 *.index
 product_ids.json
 product_metadata.json
 index_info.json
 
-# Datasets (large files)
-ml_datasets/
-
 # Training runs & outputs
 runs/
+output/
+
+# PaddleOCR repo — cloned on demand for tools/train.py, never committed
+PaddleOCR/
+
+# Downloaded pretrained weights (paddle .pdparams etc.)
+weights/
+
+# MLflow experiment tracking store
+mlruns/
+
+# Benchmark results (JSON output from scripts/benchmark_detector.py)
+benchmark_results/
 
 # Pytest & Coverage
 .pytest_cache/
@@ -78,3 +92,4 @@ tmp/
 temp/
 *.tmp
 *.zip
+/ml_datasets.tar.gz
