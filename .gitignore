@@ -93,3 +93,10 @@ temp/
 *.tmp
 *.zip
 /ml_datasets.tar.gz
+
+# Raw dataset directory (versioned via DVC as ml_datasets.tar.gz)
+/ml_datasets/
+
+# Generated local artifacts
+/graphify-out/
+/perf_results/

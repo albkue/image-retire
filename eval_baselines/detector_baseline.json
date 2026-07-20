@@ -1,0 +1,36 @@
+{
+  "_comment": "Committed detector quality baseline for scripts/eval_gate.py. Update via: python scripts/eval_gate.py --candidate <new_benchmark.json> --promote",
+  "metadata": {
+    "model": "runs\\detect\\runs\\detect\\car_parts_v1\\weights\\best.pt",
+    "timestamp": "2026-07-05T02:34:28.801085+00:00",
+    "images_source": "test_images",
+    "total_images": 30,
+    "conf_threshold": 0.5,
+    "min_area_pct": 2.0
+  },
+  "summary": {
+    "detected": 26,
+    "not_detected": 4,
+    "detection_rate": 0.8667,
+    "null_rate": 0.1333,
+    "confidence": {
+      "mean": 0.967,
+      "min": 0.9,
+      "max": 0.994,
+      "p50": 0.978,
+      "p90": 0.994,
+      "p95": 0.994,
+      "p99": 0.994
+    },
+    "latency_ms": {
+      "mean": 120.007,
+      "min": 110.89,
+      "max": 130.07,
+      "p50": 120.325,
+      "p90": 124.322,
+      "p95": 127.148,
+      "p99": 129.739
+    },
+    "model_warmup_ms": 1158.7
+  }
+}

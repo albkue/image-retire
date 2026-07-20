@@ -12,7 +12,7 @@ services:
       - .env
     environment:
       - MAIN_API_URL=http://host.docker.internal:8085
-      - YOLO_MODEL=hf://albkue/car-parts-yolov8/best.pt
+      - YOLO_MODEL=models/car_parts_v1.pt
       # Local dev: lighter models + OCR/text-search disabled → ~700 MB RAM
       # Production: re-enable OCR + text search, switch back to large models
       - CLIP_MODEL=openai/clip-vit-base-patch32
@@ -28,8 +28,10 @@ services:
       - PADDLE_NO_MKL=1
       - KMP_DUPLICATE_LIB_OK=TRUE
       - CUDA_VISIBLE_DEVICES=
-    mem_limit: 3g
-    mem_reservation: 1g
+    # Dev profile (OCR + text-search disabled, lighter models) — ~700 MB actual
+    # For production run: docker compose -f docker-compose.yaml -f docker-compose.prod.yaml up -d
+    mem_limit: 2g
+    mem_reservation: 512m
     volumes:
       - ./data:/app/data
       - hf_cache:/root/.cache/huggingface

@@ -1,0 +1,120 @@
+
+# PaddleOCR recognition fine-tuning config
+# Model: SVTR_LCNet (lightweight, good accuracy on short car-part text)
+#
+# Run with:
+#   python -m paddle.distributed.launch \
+#       --gpus '0' \
+#       tools/train.py \
+#       -c scripts/ocr_finetune/rec_config.yml
+#
+# Or CPU (slow):
+#   python tools/train.py -c scripts/ocr_finetune/rec_config.yml
+
+Global:
+  use_gpu: true
+  epoch_num: 100
+  log_smooth_window: 20
+  print_batch_step: 10
+  save_model_dir: ./output/ocr_carparts_rec/
+  save_epoch_step: 10
+  eval_batch_step: [0, 500]
+  cal_metric_during_train: true
+  pretrained_model: null   # set at runtime by finetune_ocr.py (auto-detects
+                           # weights/ocr_pretrained/ — run download_ocr_pretrained.py first)
+  checkpoints: null
+  save_inference_dir: null
+  use_visualdl: false
+  infer_img: null
+  character_dict_path: scripts/ocr_finetune/car_parts_dict.txt
+  max_text_length: 25      # longest part number expected (e.g. "A1234567890-XYZ")
+  infer_mode: false
+  use_space_char: true
+  distributed: false
+  save_res_path: ./output/rec/predicts_car_parts.txt
+
+Optimizer:
+  name: Adam
+  beta1: 0.9
+  beta2: 0.999
+  lr:
+    name: Cosine
+    learning_rate: 0.001
+    warmup_epoch: 5
+  regularizer:
+    name: L2
+    factor: 3.0e-05
+
+Architecture:
+  model_type: rec
+  algorithm: SVTR_LCNet
+  Transform:
+  Backbone:
+    name: MobileNetV1Enhance
+    scale: 0.5
+    last_conv_stride: [1, 2]
+    last_pool_type: avg
+  Neck:
+    name: SequenceEncoder
+    encoder_type: svtr
+    dims: 64
+    depth: 2
+    hidden_dims: 120
+    use_guide: true
+  Head:
+    name: CTCHead
+    fc_decay: 0.00001
+
+Loss:
+  name: CTCLoss
+
+PostProcess:
+  name: CTCLabelDecode
+
+Metric:
+  name: RecMetric
+  main_indicator: acc
+  ignore_space: true
+
+Train:
+  dataset:
+    name: SimpleDataSet
+    data_dir: ./data/ocr_dataset/
+    label_file_list:
+      - ./data/ocr_dataset/train.txt
+    transforms:
+      - DecodeImage:
+          img_mode: BGR
+          channel_first: false
+      - RecAug:
+      - CTCLabelEncode:
+      - RecResizeImg:
+          image_shape: [3, 48, 320]   # height=48, width=320 — handles long part numbers
+      - KeepKeys:
+          keep_keys: ['image', 'label', 'length']
+  loader:
+    shuffle: true
+    batch_size_per_card: 64
+    drop_last: true
+    num_workers: 4
+
+Eval:
+  dataset:
+    name: SimpleDataSet
+    data_dir: ./data/ocr_dataset/
+    label_file_list:
+      - ./data/ocr_dataset/val.txt
+    transforms:
+      - DecodeImage:
+          img_mode: BGR
+          channel_first: false
+      - CTCLabelEncode:
+      - RecResizeImg:
+          image_shape: [3, 48, 320]
+      - KeepKeys:
+          keep_keys: ['image', 'label', 'length']
+  loader:
+    shuffle: false
+    drop_last: false
+    batch_size_per_card: 64
+    num_workers: 4

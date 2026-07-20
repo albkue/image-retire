@@ -18,6 +18,54 @@ Usage:
 import argparse
 import os
 
+# Same tracking server/UI as the OCR fine-tune runs (see finetune_ocr.py)
+MLFLOW_EXPERIMENT = "car-parts-detection"
+
+
+def _setup_mlflow(args, model_name: str, data_config: str):
+    """Start an MLflow run; returns the mlflow module or None if unavailable."""
+    if args.no_mlflow:
+        return None
+    try:
+        import mlflow
+    except ImportError:
+        print("NOTE: mlflow not installed (pip install mlflow) — training runs untracked.")
+        return None
+
+    mlflow.set_experiment(MLFLOW_EXPERIMENT)
+    mlflow.start_run(run_name=f"{model_name.replace('.pt', '')}-{args.epochs}ep")
+    mlflow.log_params({
+        "model": model_name,
+        "dataset": data_config,
+        "epochs": args.epochs,
+        "imgsz": args.imgsz,
+        "batch": args.batch,
+        "lr0": args.lr,
+        "optimizer": args.optimizer,
+        "device": args.device,
+        "resume": args.resume,
+    })
+    return mlflow
+
+
+def _log_results_to_mlflow(mlflow, metrics, args):
+    """Log validation metrics and the best checkpoint after training."""
+    if mlflow is None:
+        return
+    mlflow.log_metrics({
+        "map50": float(metrics.box.map50),
+        "map50_95": float(metrics.box.map),
+        "precision": float(metrics.box.mp),
+        "recall": float(metrics.box.mr),
+    })
+    best_weights = os.path.join(args.project, args.name, "weights", "best.pt")
+    if os.path.exists(best_weights):
+        mlflow.log_artifact(best_weights)
+    results_csv = os.path.join(args.project, args.name, "results.csv")
+    if os.path.exists(results_csv):
+        mlflow.log_artifact(results_csv)
+
+
 def train_model(args):
     """Train the YOLO model."""
     from ultralytics import YOLO
@@ -72,7 +120,9 @@ def train_model(args):
     print(f"Batch size: {args.batch}")
     print(f"Learning rate: {args.lr}")
     print(f"Optimizer: {args.optimizer}")
-    
+
+    mlflow = _setup_mlflow(args, model_name, data_config)
+
     # Train
     results = model.train(
         data=data_config,
@@ -135,13 +185,21 @@ def train_model(args):
     print("\nResults:")
     print(f"  mAP50: {metrics.box.map50:.4f}")
     print(f"  mAP50-95: {metrics.box.map:.4f}")
-    
+
+    _log_results_to_mlflow(mlflow, metrics, args)
+
     # Export
     if args.export:
         print("\nExporting model...")
         export_path = model.export(format='onnx')
         print(f"Exported to: {export_path}")
-    
+        if mlflow is not None and os.path.exists(str(export_path)):
+            mlflow.log_artifact(str(export_path))
+
+    if mlflow is not None:
+        mlflow.end_run()
+        print("Logged to MLflow (mlflow ui → http://localhost:5000)")
+
     return results
 
 
@@ -190,6 +248,8 @@ def main():
                        help='Export model to ONNX after training')
     parser.add_argument('--resume', action='store_true',
                        help='Resume training from last checkpoint')
+    parser.add_argument('--no-mlflow', action='store_true',
+                       help='Disable MLflow experiment tracking')
     
     args = parser.parse_args()
     

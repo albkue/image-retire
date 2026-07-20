@@ -1,9 +1,14 @@
 """Result Merger Module.
 
-This module provides functionality to merge and rank results from
-multiple search sources (catalog DB and FAISS vector search).
+Combines results from multiple search sources (catalog DB, FAISS image
+index, FAISS text index) into a single ranked list.
+
+`ResultMerger` is a *dumb combiner*: it applies the α/β/γ weights it is
+given. The fusion strategy — choosing weights from detection/OCR confidence —
+is owned by `SearchPipeline._select_weights` in
+`app/services/search_pipeline.py`.
 """
-from typing import List, Dict, Optional
+from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from collections import defaultdict
 import logging
@@ -23,45 +28,23 @@ class SearchResult:
 
 class ResultMerger:
     """Merges and ranks results from multiple search sources."""
-    
-    def __init__(
-        self,
-        catalog_weight: float = 0.6,
-        vector_weight: float = 0.4,
-        confidence_threshold: float = 0.5,
-        low_confidence_catalog_weight: float = 0.3,
-        low_confidence_vector_weight: float = 0.7
-    ):
-        """Initialize the result merger.
-        
-        Args:
-            catalog_weight: Weight for catalog matches (high confidence)
-            vector_weight: Weight for vector matches (high confidence)
-            confidence_threshold: Threshold to switch weight strategies
-            low_confidence_catalog_weight: Catalog weight when confidence is low
-            low_confidence_vector_weight: Vector weight when confidence is low
-        """
-        self.catalog_weight = catalog_weight
-        self.vector_weight = vector_weight
-        self.confidence_threshold = confidence_threshold
-        self.low_confidence_catalog_weight = low_confidence_catalog_weight
-        self.low_confidence_vector_weight = low_confidence_vector_weight
-        
-        logger.info(
-            f"ResultMerger initialized (catalog_weight={catalog_weight}, "
-            f"vector_weight={vector_weight}, threshold={confidence_threshold})"
-        )
-    
+
+    # Default fusion weights when the caller supplies none — the image-only
+    # scenario (mirrors SearchPipeline._select_weights with low OCR confidence).
+    DEFAULT_ALPHA = 0.75  # image (CLIP) weight
+    DEFAULT_BETA = 0.0    # text (BGE) weight
+    DEFAULT_GAMMA = 0.25  # catalog / metadata weight
+
     def merge(
         self,
         catalog_results: List[Dict],
-        image_results: List[tuple],
+        image_results: List[Tuple[int, float]],
         detection_confidence: float,
         max_results: int = 20,
         alpha: Optional[float] = None,
         beta: Optional[float] = None,
         gamma: Optional[float] = None,
-        text_results: Optional[List[tuple]] = None
+        text_results: Optional[List[Tuple[int, float]]] = None
     ) -> List[SearchResult]:
         """Merge image, text, and catalog search results.
 
@@ -71,10 +54,11 @@ class ResultMerger:
             catalog_results: Results from catalog metadata search
             image_results: Results from FAISS image (CLIP) index
             detection_confidence: Confidence from YOLO/OCR detection
+                (recorded on each result; does not influence weighting)
             max_results: Maximum number of results to return
-            alpha: Dynamic image weight. Overrides internal logic if set.
-            beta: Dynamic text weight. Overrides internal logic if set.
-            gamma: Dynamic catalog/meta weight. Overrides internal logic if set.
+            alpha: Image weight (defaults to DEFAULT_ALPHA)
+            beta: Text weight (defaults to DEFAULT_BETA)
+            gamma: Catalog/meta weight (defaults to DEFAULT_GAMMA)
             text_results: Results from FAISS text (BGE-M3) index
 
         Returns:
@@ -82,35 +66,13 @@ class ResultMerger:
         """
         text_results = text_results or []
 
-        # Use dynamic weights from caller if provided (diagram spec)
-        # alpha = image_score weight
-        # beta  = text_score weight
-        # gamma = meta (catalog) weight
-        if alpha is not None and beta is not None:
-            image_weight = alpha
-            text_weight = beta
-            catalog_weight = gamma if gamma is not None else max(0.0, 1.0 - alpha - beta)
-            logger.debug(
-                f"Dynamic weights applied: alpha(image)={alpha}, "
-                f"beta(text)={beta}, gamma(meta)={catalog_weight}"
-            )
-        elif detection_confidence < self.confidence_threshold:
-            # Low confidence: rely more on visual similarity
-            image_weight = self.low_confidence_vector_weight
-            text_weight = 0.2
-            catalog_weight = self.low_confidence_catalog_weight
-            image_weight = self.low_confidence_vector_weight
-            text_weight = 0.0
-            logger.debug(
-                f"Low confidence ({detection_confidence:.2f}), "
-                f"using weights: catalog={catalog_weight}, image={image_weight}"
-            )
-        else:
-            image_weight = self.vector_weight
-            text_weight = 0.2
-            catalog_weight = self.catalog_weight
-            image_weight = self.vector_weight
-            text_weight = 0.0
+        image_weight = self.DEFAULT_ALPHA if alpha is None else alpha
+        text_weight = self.DEFAULT_BETA if beta is None else beta
+        catalog_weight = self.DEFAULT_GAMMA if gamma is None else gamma
+        logger.debug(
+            f"Fusion weights: alpha(image)={image_weight}, "
+            f"beta(text)={text_weight}, gamma(meta)={catalog_weight}"
+        )
 
         # Aggregate scores by product ID
         product_scores = defaultdict(lambda: {"image": 0.0, "text": 0.0, "catalog": 0.0})
@@ -180,86 +142,6 @@ class ResultMerger:
             )
 
         return results[:max_results]
-    
-    def merge_with_diversity(
-        self,
-        catalog_results: List[Dict],
-        image_results: List[tuple],
-        detection_confidence: float,
-        max_results: int = 20,
-        diversity_threshold: float = 0.8,
-        text_results: Optional[List[tuple]] = None
-    ) -> List[SearchResult]:
-        """Merge results with diversity to avoid similar products.
-        
-        Args:
-            catalog_results: Results from catalog search
-            image_results: Results from FAISS image index
-            detection_confidence: Confidence from YOLO/OCR detection
-            max_results: Maximum number of results to return
-            diversity_threshold: Minimum score difference to include
-            text_results: Results from FAISS text index
-            
-        Returns:
-            Diversified list of SearchResult objects
-        """
-        # Get initial merged results
-        all_results = self.merge(
-            catalog_results,
-            image_results,
-            detection_confidence,
-            max_results=max_results * 2,  # Get more to allow filtering
-            text_results=text_results
-        )
-        
-        if not all_results:
-            return []
-        
-        # Apply diversity filtering
-        diversified = [all_results[0]]  # Always include top result
-        last_score = all_results[0].score
-        
-        for result in all_results[1:]:
-            # Include if score is significantly different or different match type
-            if (last_score - result.score) > (1 - diversity_threshold) * last_score:
-                diversified.append(result)
-                last_score = result.score
-            
-            if len(diversified) >= max_results:
-                break
-        
-        return diversified
-    
-    def rerank_by_match_type(
-        self,
-        results: List[SearchResult],
-        type_weights: Optional[Dict[str, float]] = None
-    ) -> List[SearchResult]:
-        """Re-rank results based on match type preferences.
-        
-        Args:
-            results: List of search results
-            type_weights: Weights for each match type
-            
-        Returns:
-            Re-ranked list of results
-        """
-        if type_weights is None:
-            type_weights = {
-                'combined': 1.2,  # Boost combined matches
-                'catalog': 1.0,
-                'vector': 0.9
-            }
-        
-        # Apply type weights
-        for result in results:
-            weight = type_weights.get(result.match_type, 1.0)
-            result.score = result.score * weight
-        
-        # Re-sort
-        results.sort(key=lambda x: x.score, reverse=True)
-        
-        return results
 
 
 def format_results_for_response(
@@ -267,16 +149,16 @@ def format_results_for_response(
     products_data: Optional[Dict[int, Dict]] = None
 ) -> List[Dict]:
     """Format search results for API response.
-    
+
     Args:
         results: List of SearchResult objects
         products_data: Optional product details by ID
-        
+
     Returns:
         List of formatted result dictionaries
     """
     formatted = []
-    
+
     for result in results:
         item = {
             "product_id": result.product_id,
@@ -284,11 +166,11 @@ def format_results_for_response(
             "match_type": result.match_type,
             "confidence": round(result.confidence, 3)
         }
-        
+
         # Add product details if available
         if products_data and result.product_id in products_data:
             item["product"] = products_data[result.product_id]
-        
+
         formatted.append(item)
-    
+
     return formatted

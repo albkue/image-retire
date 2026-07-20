@@ -91,15 +91,9 @@ class TestDynamicWeights:
         # Product 2 (image only): 0.4*0.95 = 0.38
         assert product_1.score > next(r.score for r in results if r.product_id == 2)
 
-    def test_dynamic_weights_override_confidence_threshold_logic(self):
-        """When alpha/beta/gamma passed, internal confidence threshold is NOT used."""
-        merger = ResultMerger(
-            catalog_weight=0.9,
-            vector_weight=0.1,
-            confidence_threshold=0.5
-        )
-        # Even with high confidence (0.9), pass alpha=0.0, beta=0.0, gamma=0.0
-        # → all scores should be 0
+    def test_explicit_zero_weights_zero_all_scores(self):
+        """Explicit alpha=beta=gamma=0 zeroes every score — caller weights are law."""
+        merger = ResultMerger()
         results = merger.merge(
             [_catalog(1)],
             [_vector(2)],
@@ -109,29 +103,30 @@ class TestDynamicWeights:
         for r in results:
             assert r.score == 0.0
 
-    def test_dynamic_weights_with_none_falls_back_to_confidence(self):
-        """Not passing alpha/beta/gamma falls back to confidence-based weighting."""
-        merger = ResultMerger(confidence_threshold=0.5)
-        # Low confidence — should trigger low_confidence weights without error
+    def test_no_weights_uses_documented_defaults(self):
+        """Not passing alpha/beta/gamma applies the class default weights."""
+        merger = ResultMerger()
         results = merger.merge(
-            [_catalog(1)],
-            [_vector(2)],
+            [_catalog(1, score=1.0)],
+            [_vector(2, similarity=0.8)],
             0.2  # No alpha/beta/gamma passed
         )
-        assert isinstance(results, list)
-        assert len(results) == 2
+        scores = {r.product_id: r.score for r in results}
+        assert abs(scores[1] - ResultMerger.DEFAULT_GAMMA * 1.0) < 0.001
+        assert abs(scores[2] - ResultMerger.DEFAULT_ALPHA * 0.8) < 0.001
 
-    def test_partial_alpha_only_falls_back_to_confidence(self):
-        """Passing only alpha (no beta/gamma) should fall back to confidence logic."""
+    def test_partial_weights_fill_missing_with_defaults(self):
+        """Passing only alpha keeps the default beta/gamma for the others."""
         merger = ResultMerger()
-        # Only alpha passed, beta/gamma is None → should NOT crash, use fallback
         results = merger.merge(
-            [_catalog(1)],
-            [_vector(2)],
+            [_catalog(1, score=1.0)],
+            [_vector(2, similarity=0.8)],
             0.8,
             alpha=0.5  # beta/gamma not passed
         )
-        assert isinstance(results, list)
+        scores = {r.product_id: r.score for r in results}
+        assert abs(scores[2] - 0.5 * 0.8) < 0.001
+        assert abs(scores[1] - ResultMerger.DEFAULT_GAMMA * 1.0) < 0.001
 
 
 # ---------------------------------------------------------------------------

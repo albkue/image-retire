@@ -4,6 +4,7 @@ This module provides HTTP client for communicating with the main API
 to search the product catalog.
 """
 import httpx
+import time
 from typing import List, Dict, Optional
 import logging
 
@@ -23,15 +24,19 @@ class CatalogClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._category_cache: Dict[str, int] = {}  # name → category_id
+        self._category_cache_at: float = 0.0
 
         logger.info(f"CatalogClient initialized with base URL: {self.base_url}")
 
     # ------------------------------------------------------------------
     # Category cache (Option B: ML service resolves names → IDs)
     # ------------------------------------------------------------------
+    _CATEGORY_CACHE_TTL = 300.0  # seconds
+
     async def _load_categories(self):
-        """Fetch categories from backend and build name→ID cache."""
-        if self._category_cache:
+        """Fetch categories from backend and build name→ID cache (TTL=5 min)."""
+        now = time.monotonic()
+        if self._category_cache and (now - self._category_cache_at) < self._CATEGORY_CACHE_TTL:
             return
         url = f"{self.base_url}/category/"
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -40,6 +45,7 @@ class CatalogClient:
                 if response.status_code == 200:
                     for cat in response.json():
                         self._category_cache[cat["name"].lower()] = cat["categoryID"]
+                    self._category_cache_at = time.monotonic()
                     logger.info(f"Loaded {len(self._category_cache)} categories")
             except Exception as e:
                 logger.warning(f"Could not load categories: {e}")

@@ -8,6 +8,11 @@ from dataclasses import dataclass
 import numpy as np
 import logging
 
+try:
+    from ultralytics import YOLOWorld as _YOLOWorld
+except ImportError:
+    _YOLOWorld = None
+
 logger = logging.getLogger(__name__)
 
 
@@ -68,29 +73,29 @@ class YOLOPartDetector:
         model_path: str = "yolov8n.pt",
         confidence_threshold: float = 0.5,
         use_gpu: bool = False,
-        min_area_pct: float = 2.0  # Ignore detections smaller than 2% of the image
+        min_area_pct: float = 2.0,
+        world_classes: Optional[List[str]] = None,
     ):
-        """Initialize the YOLO detector.
-        
-        Args:
-            model_path: Path to YOLO model weights
-            confidence_threshold: Minimum confidence for detections
-            use_gpu: Whether to use GPU for inference
-            min_area_pct: Minimum area as percentage of total image (0-100)
-        """
         self.confidence_threshold = confidence_threshold
         self.model_path = model_path
         self.min_area_pct = min_area_pct
+        self.world_classes = world_classes
         self._model = None
-        
+
         logger.info(f"Initializing YOLO detector with model: {model_path} (min_area: {min_area_pct}%)")
     
     @property
-    def model(self) -> YOLO:
-        """Lazy-load the model."""
+    def model(self):
         if self._model is None:
             logger.info(f"Loading YOLO model from {self.model_path}...")
-            self._model = YOLO(self.model_path)
+            if self.world_classes:
+                if _YOLOWorld is None:
+                    raise ImportError("ultralytics YOLOWorld not available — upgrade ultralytics")
+                self._model = _YOLOWorld(self.model_path)
+                self._model.set_classes(self.world_classes)
+                logger.info(f"YOLO-World classes set: {self.world_classes}")
+            else:
+                self._model = YOLO(self.model_path)
         return self._model
     
     def detect(self, image: np.ndarray) -> Optional[DetectionResult]:
@@ -220,25 +225,20 @@ class YOLOPartDetector:
             return []
     
     def _map_to_part_type(self, class_name: str) -> str:
-        """Map YOLO class name to auto part category.
-        
-        Args:
-            class_name: YOLO detected class name
-            
-        Returns:
-            Auto part category string
-        """
         class_lower = class_name.lower()
-        
+
+        # Direct category match — handles YOLO-World output where class names ARE categories
+        if class_lower in self.AUTO_PARTS_CATEGORIES:
+            return class_lower
+
         for category, keywords in self.AUTO_PARTS_CATEGORIES.items():
             if any(kw in class_lower for kw in keywords):
                 return category
-        
-        # If no mapping found, check for car-related objects
+
         car_related = ['car', 'vehicle', 'truck', 'motorcycle', 'wheel', 'tire']
         if any(kw in class_lower for kw in car_related):
             return "automotive"
-        
+
         return "unknown"
     
     def get_supported_categories(self) -> List[str]:

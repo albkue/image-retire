@@ -320,6 +320,26 @@ class TestFAISSIndex:
             assert new_index.index is not None
             assert new_index.index.ntotal == 3
 
+    def test_load_index_dimension_mismatch_raises(self):
+        """Loading an index built at a different dimension must fail loudly."""
+        from search.faiss_index import FAISSIndex, IndexDimensionMismatchError
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            index_path = os.path.join(tmpdir, "test_index")
+
+            # Build and save a 512D index
+            index = FAISSIndex(dimension=512, index_path=index_path)
+            index.create_index()
+            embeddings = np.random.randn(3, 512).astype('float32')
+            index.add_embeddings(embeddings, [10, 20, 30])
+            index.save_index()
+
+            # Loading it under a 768D config (e.g. clip-vit-large) must raise,
+            # not defer the failure to query time inside FAISS
+            mismatched = FAISSIndex(dimension=768, index_path=index_path)
+            with pytest.raises(IndexDimensionMismatchError):
+                mismatched.load_index()
+
 
 class TestResultMerger:
     """Tests for ResultMerger class."""
@@ -375,30 +395,26 @@ class TestResultMerger:
         product_1 = next(r for r in results if r.product_id == 1)
         assert product_1.match_type == 'hybrid'
     
-    def test_low_confidence_weighting(self):
-        """Test that low confidence changes weights."""
+    def test_explicit_weights_control_image_emphasis(self):
+        """Caller-supplied alpha directly controls image weighting."""
         from search.merger import ResultMerger
-        
-        merger = ResultMerger(confidence_threshold=0.5)
-        
+
+        merger = ResultMerger()
+
         catalog_results = [{"product_id": 1, "score": 1.0}]
         vector_results = [(2, 0.9)]
-        
-        # High confidence
-        high_conf_results = merger.merge(catalog_results, vector_results, 0.8)
-        
-        # Low confidence - should weight vector higher
-        low_conf_results = merger.merge(catalog_results, vector_results, 0.3)
-        
-        # Product 2 (image only) should score higher with low confidence
-        low_conf_image_score = next(
-            r.score for r in low_conf_results if r.product_id == 2
+
+        image_heavy = merger.merge(
+            catalog_results, vector_results, 0.8, alpha=0.75, beta=0.0, gamma=0.25
         )
-        high_conf_image_score = next(
-            r.score for r in high_conf_results if r.product_id == 2
+        balanced = merger.merge(
+            catalog_results, vector_results, 0.8, alpha=0.4, beta=0.4, gamma=0.2
         )
-        
-        assert low_conf_image_score > high_conf_image_score
+
+        image_heavy_score = next(r.score for r in image_heavy if r.product_id == 2)
+        balanced_score = next(r.score for r in balanced if r.product_id == 2)
+
+        assert image_heavy_score > balanced_score
 
 
 class TestFormatResults:

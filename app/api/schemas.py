@@ -23,7 +23,8 @@ class ImageSearchResponse(BaseModel):
     """Response from image search endpoint."""
     query: ImageSearchQuery
     results: List[SearchResult]
-    message: Optional[str] = None  # Warning or info message for user
+    detection_method: str = "clip_only"  # "yolo" | "ocr" | "clip_only"
+    message: Optional[str] = None
 
 
 class IndexProductRequest(BaseModel):

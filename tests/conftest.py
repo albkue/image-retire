@@ -15,6 +15,7 @@ class MockFAISSIndex:
 
     def __init__(self, dimension):
         self.dimension = dimension
+        self.d = dimension  # real faiss exposes dimension as .d
         self.ntotal = 0
         self._vectors = []
         self.is_trained = False

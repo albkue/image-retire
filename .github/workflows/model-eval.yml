@@ -1,0 +1,48 @@
+# Model evaluation gate — blocks quality regressions.
+#
+# The gate compares a candidate benchmark JSON (from scripts/benchmark_detector.py)
+# against the committed baseline in eval_baselines/. Producing the candidate
+# benchmark requires the model + test images, so that step runs locally (or on
+# a self-hosted runner) — see CICD.md "Model release flow".
+#
+# This workflow:
+#   - on PRs touching the gate or baselines: self-validates the committed baseline
+#   - on manual dispatch: gates a candidate JSON that exists in the repo/workspace
+name: Model Eval Gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: "Path to candidate benchmark JSON"
+        required: true
+        default: "benchmark_results/candidate.json"
+  pull_request:
+    paths:
+      - "eval_baselines/**"
+      - "scripts/eval_gate.py"
+      - ".github/workflows/model-eval.yml"
+
+jobs:
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # The committed baseline must always parse and pass against itself
+      - name: Validate committed baseline
+        run: python scripts/eval_gate.py --candidate eval_baselines/detector_baseline.json
+
+      - name: Gate candidate benchmark
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [ ! -f "${{ inputs.candidate }}" ]; then
+            echo "::error::Candidate benchmark not found at '${{ inputs.candidate }}'."
+            echo "Run: python scripts/benchmark_detector.py --model <weights> --out ${{ inputs.candidate }}"
+            exit 1
+          fi
+          python scripts/eval_gate.py --candidate "${{ inputs.candidate }}"

@@ -4,3 +4,9 @@
 pytest==9.0.1
 pytest-xdist==3.6.1
 ruff>=0.14.0
+
+# Data/model/index versioning
+dvc[gdrive]==3.67.1
+
+# Experiment tracking (OCR fine-tuning, model comparison)
+mlflow>=2.14

@@ -3,16 +3,50 @@ name: Docker Build and Push
 on:
   push:
     tags:
-      - 'dev-v*'
-      - 'stg-v*'
-      - 'prod-v*'
+      - 'dev-v*'    # Development releases
+      - 'stg-v*'    # Staging releases
+      - 'prod-v*'   # Production releases
 
 env:
   REGISTRY: docker.io
   IMAGE_NAME: reaksa7236/image-search
 
 jobs:
+  # ── Job 1: run tests before touching the registry ──────────────────────────
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-test-${{ hashFiles('requirements-dev.txt') }}
+
+      - name: Install test dependencies
+        # Minimal install — heavy ML packages are mocked in conftest.py
+        run: |
+          pip install \
+            fastapi uvicorn httpx \
+            pydantic-settings python-dotenv \
+            numpy pillow \
+            thefuzz python-Levenshtein \
+            pytest pytest-xdist
+
+      - name: Run unit tests
+        run: pytest --tb=short -q -m "not integration and not slow"
+
+  # ── Job 2: build, scan, push (only if tests pass) ──────────────────────────
   build-and-push:
+    needs: test
     runs-on: ubuntu-22.04
 
     steps:
@@ -29,48 +63,47 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Extract Version and Environment
+      - name: Extract version and environment from tag
         id: extract
         run: |
           TAG=${GITHUB_REF#refs/tags/}
-          echo "Full Tag: $TAG"
-
           if [[ "$TAG" == dev-v* ]]; then
-            VERSION=${TAG#dev-v}
-            echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
-            echo "ENV=dev" >> "$GITHUB_OUTPUT"
+            echo "VERSION=${TAG#dev-v}" >> "$GITHUB_OUTPUT"
+            echo "ENV=dev"             >> "$GITHUB_OUTPUT"
+            echo "MUTABLE_TAG=master"  >> "$GITHUB_OUTPUT"
           elif [[ "$TAG" == stg-v* ]]; then
-            VERSION=${TAG#stg-v}
-            echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
-            echo "ENV=stg" >> "$GITHUB_OUTPUT"
+            echo "VERSION=${TAG#stg-v}"    >> "$GITHUB_OUTPUT"
+            echo "ENV=stg"                 >> "$GITHUB_OUTPUT"
+            echo "MUTABLE_TAG=testing"     >> "$GITHUB_OUTPUT"
           elif [[ "$TAG" == prod-v* ]]; then
-            VERSION=${TAG#prod-v}
-            echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
-            echo "ENV=prod" >> "$GITHUB_OUTPUT"
+            echo "VERSION=${TAG#prod-v}"      >> "$GITHUB_OUTPUT"
+            echo "ENV=prod"                   >> "$GITHUB_OUTPUT"
+            echo "MUTABLE_TAG=production"     >> "$GITHUB_OUTPUT"
           else
-            echo "Invalid tag format: $TAG"
-            exit 1
+            echo "Invalid tag format: $TAG" && exit 1
           fi
 
-      - name: Build and Push Docker Image
+      - name: Build Docker image (local, no push)
+        run: docker build -t scan-target:latest .
+
+      - name: Scan image for vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: 'scan-target:latest'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'
+
+      - name: Tag and push images
         run: |
           ENV=${{ steps.extract.outputs.ENV }}
           VERSION=${{ steps.extract.outputs.VERSION }}
+          MUTABLE=${{ steps.extract.outputs.MUTABLE_TAG }}
           IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
 
-          if [[ "$ENV" == "dev" ]]; then
-            docker build -t "$IMAGE:dev-$VERSION" .
-            docker push "$IMAGE:dev-$VERSION"
-            docker build -t "$IMAGE:master" .
-            docker push "$IMAGE:master"
-          elif [[ "$ENV" == "stg" ]]; then
-            docker build -t "$IMAGE:stg-$VERSION" .
-            docker push "$IMAGE:stg-$VERSION"
-            docker build -t "$IMAGE:testing" .
-            docker push "$IMAGE:testing"
-          elif [[ "$ENV" == "prod" ]]; then
-            docker build -t "$IMAGE:prod-$VERSION" .
-            docker push "$IMAGE:prod-$VERSION"
-            docker build -t "$IMAGE:production" .
-            docker push "$IMAGE:production"
-          fi
+          docker tag scan-target:latest "$IMAGE:$ENV-$VERSION"
+          docker tag scan-target:latest "$IMAGE:$MUTABLE"
+
+          docker push "$IMAGE:$ENV-$VERSION"
+          docker push "$IMAGE:$MUTABLE"

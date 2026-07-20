@@ -51,33 +51,60 @@ class OCRExtractor:
         self,
         confidence_threshold: float = 0.3,
         use_gpu: bool = False,
-        lang: str = 'en'
+        lang: str = 'en',
+        rec_model_dir: Optional[str] = None,
+        rec_char_dict_path: Optional[str] = None,
     ):
         """Initialize the OCR extractor.
-        
+
         Args:
             confidence_threshold: Minimum confidence for OCR results
             use_gpu: Whether to use GPU for inference
             lang: Language for OCR (default: 'en' for English)
+            rec_model_dir: Optional path to a fine-tuned recognition
+                inference model (exported via scripts/export_ocr_model.py).
+                Falls back to the stock PaddleOCR model when unset or missing.
+            rec_char_dict_path: Character dict the fine-tuned model was
+                trained with. Required alongside rec_model_dir — decoding
+                uses index→char mapping, so a dict mismatch garbles output.
         """
         self.confidence_threshold = confidence_threshold
         self.use_gpu = use_gpu
         self.lang = lang
+        self.rec_model_dir = rec_model_dir
+        self.rec_char_dict_path = rec_char_dict_path
         self._ocr = None
-        
+
         logger.info(f"Initializing OCR extractor (lang={lang}, gpu={use_gpu})")
-    
+
     @property
     def ocr(self) -> PaddleOCR:
         """Lazy-load the OCR model."""
         if self._ocr is None:
             logger.info("Loading PaddleOCR model...")
-            self._ocr = PaddleOCR(
+            kwargs = dict(
                 use_angle_cls=True,
                 lang=self.lang,
                 use_gpu=self.use_gpu,
-                show_log=False
+                show_log=False,
             )
+            if self.rec_model_dir:
+                if os.path.isdir(self.rec_model_dir):
+                    kwargs["rec_model_dir"] = self.rec_model_dir
+                    if self.rec_char_dict_path and os.path.isfile(self.rec_char_dict_path):
+                        kwargs["rec_char_dict_path"] = self.rec_char_dict_path
+                    else:
+                        logger.warning(
+                            "Fine-tuned rec model set but char dict missing (%s) — "
+                            "recognition output may be garbled", self.rec_char_dict_path
+                        )
+                    logger.info("Using fine-tuned recognition model: %s", self.rec_model_dir)
+                else:
+                    logger.warning(
+                        "OCR_REC_MODEL_DIR set but not found (%s) — using stock model",
+                        self.rec_model_dir,
+                    )
+            self._ocr = PaddleOCR(**kwargs)
         return self._ocr
     
     def extract(self, image: np.ndarray) -> Optional[OCRResult]:

@@ -12,6 +12,14 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+class IndexDimensionMismatchError(RuntimeError):
+    """Loaded index dimension does not match the configured embedding dimension.
+
+    Typically caused by switching CLIP models (512D base vs 768D large) without
+    rebuilding the index, or a stale EMBEDDING_DIMENSION env override.
+    """
+
+
 class FAISSIndex:
     """FAISS-based vector index for image and text embeddings."""
     
@@ -70,7 +78,21 @@ class FAISSIndex:
             self.index = faiss.IndexFlatL2(self.dimension)
         
         logger.info(f"Created new {self.index_type} FAISS index with {self.metric}")
-    
+
+    def _check_dimension(self, path: str) -> None:
+        """Fail loudly if a loaded index doesn't match the configured dimension.
+
+        A mismatched index would otherwise crash deep inside FAISS at query
+        time; raising here surfaces the misconfiguration at load / readiness.
+        """
+        index_dim = getattr(self.index, "d", None)
+        if index_dim is not None and index_dim != self.dimension:
+            raise IndexDimensionMismatchError(
+                f"Index at {path} has dimension {index_dim}, but service is configured "
+                f"for {self.dimension}. Check the EMBEDDING_DIMENSION / model pairing "
+                f"(e.g. 512 for clip-vit-base, 768 for clip-vit-large) or rebuild the index."
+            )
+
     def load_index(self) -> bool:
         """Load existing index from disk.
             
@@ -102,7 +124,8 @@ class FAISSIndex:
                 try:
                     logger.info(f"Loading product index from {path}...")
                     self.index = faiss.read_index(index_file)
-                        
+                    self._check_dimension(path)
+
                     with open(ids_file, 'r') as f:
                         product_ids = json.load(f)
                         
@@ -120,6 +143,8 @@ class FAISSIndex:
                     logger.info(f"Loaded index with {self.index.ntotal} products")
                     return True
                         
+                except IndexDimensionMismatchError:
+                    raise
                 except Exception as e:
                     logger.error(f"Error loading index from {path}: {e}")
                     continue
@@ -129,7 +154,8 @@ class FAISSIndex:
                 try:
                     logger.info(f"Loading legacy index from {path}...")
                     self.index = faiss.read_index(old_index_file)
-                        
+                    self._check_dimension(path)
+
                     with open(old_meta_file, 'r') as f:
                         self.id_to_product = json.load(f)
                         self.id_to_product = {int(k): v for k, v in self.id_to_product.items()}
@@ -139,6 +165,8 @@ class FAISSIndex:
                     logger.info(f"Loaded legacy index with {self.index.ntotal} vectors")
                     return True
                         
+                except IndexDimensionMismatchError:
+                    raise
                 except Exception as e:
                     logger.error(f"Error loading legacy index: {e}")
                     continue
@@ -147,17 +175,25 @@ class FAISSIndex:
         return False
     
     def save_index(self):
-        """Save index to disk."""
+        """Save index to disk using the canonical new format."""
         os.makedirs(self.index_path, exist_ok=True)
-        
+
         try:
-            faiss.write_index(self.index, f"{self.index_path}/index.faiss")
-            
-            with open(f"{self.index_path}/metadata.json", 'w') as f:
-                json.dump(self.id_to_product, f)
-            
+            faiss.write_index(self.index, f"{self.index_path}/product_embeddings.faiss")
+
+            # Serialize id_to_product as an ordered list so load_index() can
+            # reconstruct {i: product_id} via enumerate — must be sequential.
+            max_idx = max(self.id_to_product.keys(), default=-1)
+            product_ids = [self.id_to_product.get(i) for i in range(max_idx + 1)]
+            with open(f"{self.index_path}/product_ids.json", 'w') as f:
+                json.dump(product_ids, f)
+
+            if self.product_metadata:
+                with open(f"{self.index_path}/product_metadata.json", 'w') as f:
+                    json.dump(self.product_metadata, f)
+
             logger.info(f"Saved index to {self.index_path}")
-            
+
         except Exception as e:
             logger.error(f"Error saving index: {e}")
             raise
